@@ -6,6 +6,7 @@
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { emitter } from '@/renderer/utils/emitter';
 import { tokenUsageFromAcpUsage, useAcpMessage } from '@/renderer/pages/conversation/platforms/acp/useAcpMessage';
 import { getConversationOrNull } from '@/renderer/pages/conversation/utils/conversationCache';
 import { resetConversationTurnClockForTests } from '@/renderer/pages/conversation/utils/conversationTurnClock';
@@ -38,6 +39,27 @@ vi.mock('@/renderer/pages/conversation/Messages/hooks', () => ({
 vi.mock('@/renderer/pages/conversation/utils/conversationCache', () => ({
   getConversationOrNull: vi.fn(),
 }));
+
+const createResumeRuntime = (isProcessing: boolean) => ({
+  state: isProcessing ? 'running' : 'idle',
+  can_send_message: !isProcessing,
+  has_task: isProcessing,
+  task_status: isProcessing ? 'running' : 'finished',
+  is_processing: isProcessing,
+  pending_confirmations: 0,
+  turn_id: isProcessing ? 'turn-1' : null,
+});
+
+const createResumeConversation = (isProcessing: boolean) =>
+  ({
+    id: 'conv-resume',
+    type: 'acp',
+    name: 'Resume test',
+    created_at: 1,
+    modified_at: 1,
+    extra: { backend: 'devin' },
+    runtime: createResumeRuntime(isProcessing),
+  }) as never;
 
 vi.mock('@/common', () => ({
   ipcBridge: {
@@ -653,5 +675,25 @@ describe('tokenUsageFromAcpUsage', () => {
   it('drops a zero-amount cost as unreported', () => {
     const usage = tokenUsageFromAcpUsage({ used: 10, cost: { amount: 0, currency: 'USD' } });
     expect(usage.cost).toBeUndefined();
+  });
+
+  it('clears a stale running state when resume sync finds the turn already finished', async () => {
+    vi.mocked(getConversationOrNull).mockResolvedValueOnce(createResumeConversation(true));
+    const { result } = renderHook(() => useAcpMessage('conv-resume'));
+
+    await waitFor(() => {
+      expect(result.current.running).toBe(true);
+      expect(result.current.aiProcessing).toBe(true);
+    });
+
+    vi.mocked(getConversationOrNull).mockResolvedValueOnce(createResumeConversation(false));
+    act(() => {
+      emitter.emit('conversation.resumeSync', 'conv-resume');
+    });
+
+    await waitFor(() => {
+      expect(result.current.running).toBe(false);
+      expect(result.current.aiProcessing).toBe(false);
+    });
   });
 });

@@ -11,6 +11,7 @@ import {
   reconcileWaitingConfirmationFromRuntime,
 } from '@/renderer/pages/conversation/GroupedHistory/hooks/useConversationListSync';
 import { getConversationOrNull } from '@/renderer/pages/conversation/utils/conversationCache';
+import { emitter } from '@/renderer/utils/emitter';
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import {
   conversationDeleted,
@@ -78,6 +79,87 @@ const flushRuntimeViewLogs = (logs: ConversationRuntimeViewLogEntry[]): void => 
 const getRuntimeOrNull = (runtime: TConversationRuntimeSummary | undefined): TConversationRuntimeSummary | null =>
   runtime ?? null;
 
+const runtimeHydrationInFlight = new Map<string, Promise<void>>();
+
+export const refreshConversationRuntimeView = (conversation_id: string): Promise<void> => {
+  if (!conversation_id) {
+    return Promise.resolve();
+  }
+
+  const existing = runtimeHydrationInFlight.get(conversation_id);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = (async () => {
+    flushRuntimeViewLogs(hydrateStarted(conversation_id));
+    try {
+      const conversation = await getConversationOrNull(conversation_id);
+      const runtime = getRuntimeOrNull(conversation?.runtime);
+      flushRuntimeViewLogs(hydrateSucceeded(conversation_id, runtime));
+      // Reconcile the sidebar spinner against authoritative runtime state:
+      // a missed WS frame (window reload/reconnect race) can otherwise
+      // leave the row dark even though the runtime is still processing.
+      if (runtime) {
+        reconcileGeneratingFromRuntime(conversation_id, runtime.is_processing === true);
+        reconcileWaitingConfirmationFromRuntime(conversation_id, runtime.pending_confirmations ?? 0);
+      }
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      flushRuntimeViewLogs(hydrateFailed(conversation_id, normalizeReason(reason)));
+    }
+  })();
+
+  runtimeHydrationInFlight.set(conversation_id, promise);
+  void promise.finally(() => {
+    if (runtimeHydrationInFlight.get(conversation_id) === promise) {
+      runtimeHydrationInFlight.delete(conversation_id);
+    }
+  });
+  return promise;
+};
+
+const RESUME_SYNC_THROTTLE_MS = 1000;
+
+export const useConversationResumeSync = (conversation_id?: string): void => {
+  useEffect(() => {
+    if (!conversation_id) {
+      return;
+    }
+
+    let lastSyncAt = 0;
+    const sync = () => {
+      const now = Date.now();
+      if (now - lastSyncAt < RESUME_SYNC_THROTTLE_MS) {
+        return;
+      }
+      lastSyncAt = now;
+      void refreshConversationRuntimeView(conversation_id);
+      emitter.emit('conversation.resumeSync', conversation_id);
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        sync();
+      }
+    };
+
+    const reconnectEmitter = ipcBridge.realtime?.reconnected;
+    const disposeReconnect = reconnectEmitter?.on(sync);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', sync);
+    window.addEventListener('pageshow', sync);
+
+    return () => {
+      if (typeof disposeReconnect === 'function') {
+        disposeReconnect();
+      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('pageshow', sync);
+    };
+  }, [conversation_id]);
+};
+
 export const useConversationRuntimeView = (conversation_id: string): UseConversationRuntimeViewReturn => {
   const getSnapshot = useCallback(() => getConversationRuntimeViewSnapshot(conversation_id), [conversation_id]);
   const view = useSyncExternalStore(subscribeConversationRuntimeView, getSnapshot, getSnapshot);
@@ -87,35 +169,7 @@ export const useConversationRuntimeView = (conversation_id: string): UseConversa
       return;
     }
 
-    let cancelled = false;
-    flushRuntimeViewLogs(hydrateStarted(conversation_id));
-
-    void getConversationOrNull(conversation_id)
-      .then((conversation) => {
-        if (cancelled) {
-          return;
-        }
-        const runtime = getRuntimeOrNull(conversation?.runtime);
-        flushRuntimeViewLogs(hydrateSucceeded(conversation_id, runtime));
-        // Reconcile the sidebar spinner against authoritative runtime state:
-        // a missed WS frame (window reload/reconnect race) can otherwise
-        // leave the row dark even though the runtime is still processing.
-        if (runtime) {
-          reconcileGeneratingFromRuntime(conversation_id, runtime.is_processing === true);
-          reconcileWaitingConfirmationFromRuntime(conversation_id, runtime.pending_confirmations ?? 0);
-        }
-      })
-      .catch((error: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        const reason = error instanceof Error ? error.message : String(error);
-        flushRuntimeViewLogs(hydrateFailed(conversation_id, normalizeReason(reason)));
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    void refreshConversationRuntimeView(conversation_id);
   }, [conversation_id]);
 
   useEffect(() => {

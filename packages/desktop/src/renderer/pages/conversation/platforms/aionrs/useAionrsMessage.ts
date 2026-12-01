@@ -11,6 +11,7 @@ import type { TChatConversation, TokenUsageData } from '@/common/config/storage'
 import { uuid } from '@/common/utils';
 import type { ThoughtData } from '@/renderer/components/chat/ThoughtDisplay';
 import { useMergeLiveMessage } from '@/renderer/pages/conversation/Messages/hooks';
+import { addEventListener } from '@/renderer/utils/emitter';
 import { logStreamTerminalObserved } from '@/renderer/pages/conversation/runtime/useConversationRuntimeView';
 import { getConversationOrNull } from '@/renderer/pages/conversation/utils/conversationCache';
 import { isConversationProcessing } from '@/renderer/pages/conversation/utils/conversationRuntime';
@@ -386,6 +387,53 @@ export const useAionrsMessage = (
     });
     // Note: hasActiveTools and streamRunning are accessed via refs to avoid re-subscription
   }, [conversation_id, mergeLiveMessage, onError, processCompletedAssistantMessage]);
+
+  useEffect(() => {
+    let disposed = false;
+
+    const dispose = addEventListener('conversation.resumeSync', (targetConversationId) => {
+      if (targetConversationId !== conversation_id) {
+        return;
+      }
+
+      void getConversationOrNull(conversation_id)
+        .then((res) => {
+          if (disposed) {
+            return;
+          }
+
+          const isRunning = isConversationProcessing(res);
+          hydratedConversationRef.current = conversation_id;
+          if (!isRunning) {
+            endConversationTurn(conversation_id);
+          }
+          setStreamRunning(isRunning);
+          streamRunningRef.current = isRunning;
+          setHasActiveTools(false);
+          hasActiveToolsRef.current = false;
+          setWaitingResponse(isRunning);
+          waitingResponseRef.current = isRunning;
+          setHasHydratedRunningState(true);
+
+          if (res?.type === 'aionrs' && res.extra?.last_token_usage) {
+            const { last_token_usage } = res.extra;
+            if (last_token_usage.total_tokens > 0) {
+              setTokenUsage(last_token_usage);
+            }
+          }
+        })
+        .catch((error: unknown) => {
+          if (!disposed) {
+            console.warn('[useAionrsMessage] Failed to refresh conversation state after resume:', error);
+          }
+        });
+    });
+
+    return () => {
+      disposed = true;
+      dispose();
+    };
+  }, [conversation_id]);
 
   useEffect(() => {
     let cancelled = false;

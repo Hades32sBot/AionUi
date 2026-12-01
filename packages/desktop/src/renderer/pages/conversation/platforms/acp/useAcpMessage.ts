@@ -12,6 +12,7 @@ import type { SlashCommandItem } from '@/common/chat/slash/types';
 import type { IResponseMessage } from '@/common/adapter/ipcBridge';
 import type { TokenUsageBreakdown, TokenUsageData } from '@/common/config/storage';
 import { useMergeLiveMessage } from '@/renderer/pages/conversation/Messages/hooks';
+import { addEventListener } from '@/renderer/utils/emitter';
 import { logStreamTerminalObserved } from '@/renderer/pages/conversation/runtime/useConversationRuntimeView';
 import { getConversationOrNull } from '@/renderer/pages/conversation/utils/conversationCache';
 import { isConversationProcessing } from '@/renderer/pages/conversation/utils/conversationRuntime';
@@ -583,6 +584,57 @@ export const useAcpMessage = (
   useEffect(() => {
     return ipcBridge.acpConversation.responseStream.on(handleResponseMessage);
   }, [handleResponseMessage]);
+
+  useEffect(() => {
+    let disposed = false;
+
+    const dispose = addEventListener('conversation.resumeSync', (targetConversationId) => {
+      if (targetConversationId !== conversation_id) {
+        return;
+      }
+
+      void getConversationOrNull(conversation_id)
+        .then((res) => {
+          if (disposed) {
+            return;
+          }
+
+          const isRunning = isConversationProcessing(res);
+          turnFinishedRef.current = !isRunning;
+          setRunning(isRunning);
+          runningRef.current = isRunning;
+          setAiProcessing(isRunning);
+          aiProcessingRef.current = isRunning;
+          if (isRunning) {
+            setTurnStartedAtMs(beginConversationTurn(conversation_id));
+          } else {
+            setTurnStartedAtMs(null);
+            endConversationTurn(conversation_id);
+          }
+          setHasHydratedRunningState(true);
+
+          if ((res?.type === 'acp' || res?.type === 'antigravity') && res.extra?.last_token_usage) {
+            const { last_token_usage, last_context_limit } = res.extra;
+            if (last_token_usage.total_tokens > 0) {
+              setTokenUsage(last_token_usage);
+            }
+            if (last_context_limit && last_context_limit > 0) {
+              setContextLimit(last_context_limit);
+            }
+          }
+        })
+        .catch((error: unknown) => {
+          if (!disposed) {
+            console.warn('[useAcpMessage] Failed to refresh conversation state after resume:', error);
+          }
+        });
+    });
+
+    return () => {
+      disposed = true;
+      dispose();
+    };
+  }, [conversation_id]);
 
   // Reset state when conversation changes and restore actual running status
   useEffect(() => {

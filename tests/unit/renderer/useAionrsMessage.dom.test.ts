@@ -6,6 +6,7 @@
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { emitter } from '@/renderer/utils/emitter';
 import { useAionrsMessage } from '@/renderer/pages/conversation/platforms/aionrs/useAionrsMessage';
 import { getConversationOrNull } from '@/renderer/pages/conversation/utils/conversationCache';
 import { resetConversationTurnClockForTests } from '@/renderer/pages/conversation/utils/conversationTurnClock';
@@ -197,5 +198,24 @@ describe('useAionrsMessage turn clock', () => {
     });
     expect(result.current.turnStartedAtMs).toBe(300_000);
     nowSpy.mockRestore();
+  });
+
+  it('clears a stale running state when resume sync finds the turn already finished', async () => {
+    vi.mocked(getConversationOrNull).mockResolvedValueOnce({ runtime: { is_processing: true } } as never);
+    const { result } = renderHook(() => useAionrsMessage('conv-resume'));
+
+    await waitFor(() => {
+      expect(result.current.running).toBe(true);
+    });
+
+    vi.mocked(getConversationOrNull).mockResolvedValueOnce({ runtime: { is_processing: false } } as never);
+    act(() => {
+      emitter.emit('conversation.resumeSync', 'conv-resume');
+    });
+
+    await waitFor(() => {
+      expect(result.current.running).toBe(false);
+      expect(result.current.turnStartedAtMs).toBeNull();
+    });
   });
 });

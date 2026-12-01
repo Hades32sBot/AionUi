@@ -5,6 +5,7 @@
  */
 
 import { ipcBridge } from '@/common';
+import { addEventListener } from '@/renderer/utils/emitter';
 import type { AgentStreamErrorInfo, IMessageText, IMessageTips, TMessage } from '@/common/chat/chatLib';
 import {
   composeMessage,
@@ -1065,6 +1066,22 @@ export const useMessageLstCache = (key: string) => {
           console.error('[useMessageLstCache] Failed to reconcile pending messages after turn completion:', error);
         });
       }
+    });
+  }, [key, loadMessages]);
+
+  useEffect(() => {
+    if (!key) {
+      return;
+    }
+
+    return addEventListener('conversation.resumeSync', (conversation_id) => {
+      if (conversation_id !== key) {
+        return;
+      }
+
+      void loadMessages().catch((error) => {
+        console.error('[useMessageLstCache] Failed to reload messages after conversation resume:', error);
+      });
     });
   }, [key, loadMessages]);
 };

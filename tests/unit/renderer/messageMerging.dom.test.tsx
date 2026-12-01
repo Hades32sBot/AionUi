@@ -8,6 +8,7 @@ import React, { type PropsWithChildren } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcBridge } from '@/common';
+import { emitter } from '@/renderer/utils/emitter';
 import type { IMessageAcpToolCall, IMessageText, IMessageThinking } from '@/common/chat/chatLib';
 import {
   MessageListLoadingProvider,
@@ -577,5 +578,63 @@ describe('message merging', () => {
     });
 
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('reloads the latest persisted messages when the active conversation resumes', async () => {
+    const invoke = vi.mocked(ipcBridge.database.getConversationMessages.invoke);
+    invoke.mockResolvedValueOnce({
+      items: [],
+      oldest_cursor: null,
+      newest_cursor: null,
+      has_more_before: false,
+      has_more_after: false,
+    });
+
+    function useCacheAndListHarness() {
+      useMessageLstCache(CONVERSATION_ID);
+      return { messages: useMessageList() };
+    }
+
+    const { result } = renderHook(() => useCacheAndListHarness(), { wrapper: CacheWrapper });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    invoke.mockResolvedValueOnce({
+      items: [
+        {
+          id: 'msg-finished-1',
+          msg_id: 'msg-finished-1',
+          conversation_id: CONVERSATION_ID,
+          type: 'text',
+          position: 'left',
+          status: 'finish',
+          hidden: false,
+          created_at: Date.now(),
+          content: { content: 'finished while hidden' },
+        },
+      ],
+      oldest_cursor: null,
+      newest_cursor: null,
+      has_more_before: false,
+      has_more_after: false,
+    });
+    invoke.mockClear();
+
+    act(() => {
+      emitter.emit('conversation.resumeSync', CONVERSATION_ID);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(invoke).toHaveBeenCalledWith({
+      conversation_id: CONVERSATION_ID,
+      limit: 50,
+      content_mode: 'compact',
+    });
+    expect(result.current.messages.some((message) => message.msg_id === 'msg-finished-1')).toBe(true);
   });
 });
