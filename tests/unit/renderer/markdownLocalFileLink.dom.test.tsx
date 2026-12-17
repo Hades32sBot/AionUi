@@ -10,6 +10,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import MarkdownView from '@/renderer/components/Markdown';
 
 const copyTextMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const openExternalUrlMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const openBrowserTabMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/renderer/components/Markdown/ShadowView', () => ({
   __esModule: true,
@@ -31,7 +33,11 @@ vi.mock('@/renderer/utils/chat/latexDelimiters', () => ({
 }));
 
 vi.mock('@/renderer/utils/platform', () => ({
-  openExternalUrl: vi.fn(),
+  openExternalUrl: openExternalUrlMock,
+}));
+
+vi.mock('@/renderer/pages/conversation/Preview/context/PreviewContext', () => ({
+  useOptionalPreviewContext: () => ({ openBrowserTab: openBrowserTabMock }),
 }));
 
 vi.mock('@/renderer/utils/ui/clipboard', () => ({
@@ -68,6 +74,8 @@ vi.mock('react-i18next', () => ({
 describe('MarkdownView local file links', () => {
   beforeEach(() => {
     copyTextMock.mockClear();
+    openExternalUrlMock.mockClear();
+    openBrowserTabMock.mockClear();
   });
 
   it('renders local file links as app controls instead of browser anchors', () => {
@@ -187,6 +195,15 @@ describe('MarkdownView local file links', () => {
 
     const link = screen.getByRole('link', { name: 'docs' });
     expect(link).toHaveAttribute('href', 'https://aionui.com/docs');
+  });
+
+  it('opens ordinary http links in the system browser instead of the built-in browser', () => {
+    render(<MarkdownView>{'[docs](https://aionui.com/docs)'}</MarkdownView>);
+
+    fireEvent.click(screen.getByRole('link', { name: 'docs' }));
+
+    expect(openExternalUrlMock).toHaveBeenCalledWith('https://aionui.com/docs');
+    expect(openBrowserTabMock).not.toHaveBeenCalled();
   });
 
   it('keeps http hash links as browser anchors', () => {
